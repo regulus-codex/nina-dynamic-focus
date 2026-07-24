@@ -1,0 +1,36 @@
+using System.Reflection;
+using System.Runtime.InteropServices;
+
+[assembly: AssemblyTitle("Dynamic Focus")]
+[assembly: AssemblyDescription("Focus supervisor: predict from temperature, autofocus only for real defocus")]
+[assembly: AssemblyCompany("Louie Observatory")]
+[assembly: AssemblyProduct("Dynamic Focus")]
+[assembly: AssemblyCopyright("Copyright © 2026")]
+[assembly: AssemblyVersion("0.1.0.0")]
+[assembly: AssemblyFileVersion("0.1.0.0")]
+[assembly: ComVisible(false)]
+[assembly: Guid("f0c05d1a-2026-4d0c-9e11-2c0d1f0c05d1")]
+
+[assembly: AssemblyMetadata("Homepage", "")]
+[assembly: AssemblyMetadata("License", "MPL-2.0")]
+[assembly: AssemblyMetadata("LicenseURL", "")]
+[assembly: AssemblyMetadata("Repository", "")]
+[assembly: AssemblyMetadata("ChangelogURL", "")]
+[assembly: AssemblyMetadata("Tags", "Focus,Autofocus,Temperature,Automation,Seeing")]
+[assembly: AssemblyMetadata("MinimumApplicationVersion", "3.0.0.3001")]
+[assembly: AssemblyMetadata("FeaturedImageURL", "")]
+[assembly: AssemblyMetadata("LongDescription", @"Dynamic Focus replaces NINA's blunt ""Autofocus after HFR increase"" trigger with a decision engine that classifies WHY the focus metric moved before acting — companion to Dynamic Cooling.
+
+Grounded in six months of Hocus Focus autofocus reports from this rig:
+- Focus tracks temperature at ~22.8 steps/°C — most moves are a predicted nudge, not a full sweep.
+- 37% of Luminance autofocuses were curve-fit failures in bad seeing, and the HFR trigger re-fired after each one (one night: 46 AF runs, 34 failed). That thrash is the single biggest waste of clear-sky time.
+
+Decision per sub (HOLD / NUDGE / AUTOFOCUS / VETO):
+- Anti-thrash — back off after a failed or rejected AF instead of re-firing.
+- Seeing veto — high guide RMS means the HFR rise is seeing, not focus.
+- Cloud veto — a star-count collapse means transparency, not focus.
+- Altitude veto — low-altitude extinction is not defocus.
+- Thermal nudge — a predicted temperature drift moves the focuser without a sweep.
+- Autofocus — only when HFR degrades beyond thermal expectation in good conditions.
+
+This is a scaffold: the decision engine is a faithful port of the unit-tested Python (astropipe.campaign.dynamic_focus). The NINA sequence-trigger wiring is stubbed and must be completed and tested against a live NINA/Louie.")]
