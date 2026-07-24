@@ -1,18 +1,25 @@
 using NINA.Core.Model;
 using NINA.Core.Utility;
 using NINA.Equipment.Interfaces.Mediator;
+using NINA.Profile.Interfaces;
 using NINA.Sequencer.Container;
+using NINA.Sequencer.Interfaces;
 using NINA.Sequencer.SequenceItem;
+using NINA.Sequencer.SequenceItem.Autofocus;
 using NINA.Sequencer.Trigger;
+using NINA.Sequencer.Validations;
+using NINA.WPF.Base.Interfaces;
 using NINA.WPF.Base.Interfaces.ViewModel;
 using Newtonsoft.Json;
 using System;
+using System.Collections.Generic;
 using System.ComponentModel.Composition;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace NINA.Plugin.DynamicFocus {
+namespace NINA.Plugin.DynamicFocus
+{
 
     /// <summary>
     /// Dynamic Focus trigger — the intended drop-in replacement for NINA's
@@ -36,16 +43,22 @@ namespace NINA.Plugin.DynamicFocus {
     [ExportMetadata("Category", "Focuser")]
     [Export(typeof(ISequenceTrigger))]
     [JsonObject(MemberSerialization.OptIn)]
-    public class DynamicFocusTrigger : SequenceTrigger {
+    public class DynamicFocusTrigger : SequenceTrigger, IValidatable
+    {
 
         private readonly IImageHistoryVM imageHistoryVM;
         private readonly ITelescopeMediator telescopeMediator;
         private readonly IFocuserMediator focuserMediator;
+        private readonly IProfileService profileService;
+        private readonly ICameraMediator cameraMediator;
+        private readonly IFilterWheelMediator filterWheelMediator;
+        private readonly IAutoFocusVMFactory autoFocusVMFactory;
 
         // --- Tunables (persisted with the sequence) ---
         [JsonProperty] public double SlopeStepsPerC { get; set; } = 22.8;
         [JsonProperty] public double HfrTolerance { get; set; } = 0.25;
         [JsonProperty] public double NudgeThresholdSteps { get; set; } = 20.0;
+        [JsonProperty] public double MaxNudgeSteps { get; set; } = 500.0;
         [JsonProperty] public double BadSeeingRms { get; set; } = 2.0;
         [JsonProperty] public double CloudStarFrac { get; set; } = 0.5;
         [JsonProperty] public double LowAltDeg { get; set; } = 30.0;
@@ -58,23 +71,43 @@ namespace NINA.Plugin.DynamicFocus {
         private DateTime lastAfUtc = DateTime.MinValue;
         private double tempAtLastAf = double.NaN;
         private bool lastAfFailed = false;
+        private IList<string> issues = new List<string>();
 
         [ImportingConstructor]
         public DynamicFocusTrigger(
             IImageHistoryVM imageHistoryVM,
             ITelescopeMediator telescopeMediator,
-            IFocuserMediator focuserMediator) {
+            IFocuserMediator focuserMediator,
+            IProfileService profileService,
+            ICameraMediator cameraMediator,
+            IFilterWheelMediator filterWheelMediator,
+            IAutoFocusVMFactory autoFocusVMFactory)
+        {
             this.imageHistoryVM = imageHistoryVM;
             this.telescopeMediator = telescopeMediator;
             this.focuserMediator = focuserMediator;
+            this.profileService = profileService;
+            this.cameraMediator = cameraMediator;
+            this.filterWheelMediator = filterWheelMediator;
+            this.autoFocusVMFactory = autoFocusVMFactory;
+            EnsureAutofocusRunner();
         }
 
         private DynamicFocusTrigger(DynamicFocusTrigger copy)
-            : this(copy.imageHistoryVM, copy.telescopeMediator, copy.focuserMediator) {
+            : this(
+                copy.imageHistoryVM,
+                copy.telescopeMediator,
+                copy.focuserMediator,
+                copy.profileService,
+                copy.cameraMediator,
+                copy.filterWheelMediator,
+                copy.autoFocusVMFactory)
+        {
             CopyMetaData(copy);
             SlopeStepsPerC = copy.SlopeStepsPerC;
             HfrTolerance = copy.HfrTolerance;
             NudgeThresholdSteps = copy.NudgeThresholdSteps;
+            MaxNudgeSteps = copy.MaxNudgeSteps;
             BadSeeingRms = copy.BadSeeingRms;
             CloudStarFrac = copy.CloudStarFrac;
             LowAltDeg = copy.LowAltDeg;
@@ -82,20 +115,32 @@ namespace NINA.Plugin.DynamicFocus {
             BaselineWindow = copy.BaselineWindow;
         }
 
-        public override object Clone() => new DynamicFocusTrigger(this);
+        public override object Clone() => new DynamicFocusTrigger(this)
+        {
+            TriggerRunner = (SequentialContainer)TriggerRunner.Clone()
+        };
 
-        private FocusConfig CurrentConfig() => new FocusConfig {
+        private FocusConfig CurrentConfig() => new FocusConfig
+        {
             SlopeStepsPerC = SlopeStepsPerC,
             HfrTolerance = HfrTolerance,
             NudgeThresholdSteps = NudgeThresholdSteps,
+            MaxNudgeSteps = MaxNudgeSteps,
             BadSeeingRms = BadSeeingRms,
             CloudStarFrac = CloudStarFrac,
             LowAltDeg = LowAltDeg,
             ThrashCooldownSeconds = ThrashCooldownSeconds,
         };
 
-        public override bool ShouldTrigger(ISequenceItem previousItem, ISequenceItem nextItem) {
-            if (!TryBuildObservation(out var obs)) {
+        public override bool ShouldTrigger(ISequenceItem previousItem, ISequenceItem nextItem)
+        {
+            if (!(nextItem is IExposureItem exposureItem)
+                || !string.Equals(exposureItem.ImageType, "LIGHT", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+            if (!TryBuildObservation(out var obs))
+            {
                 return false; // not enough history yet — let the sequence proceed
             }
             var d = DynamicFocusDecision.Decide(obs, CurrentConfig());
@@ -104,105 +149,132 @@ namespace NINA.Plugin.DynamicFocus {
                         + $"rms {obs.GuideRmsArcsec:F2}\", alt {obs.AltitudeDeg:F0}°, "
                         + $"ΔT {obs.TempC - obs.TempAtLastAf:+0.0;-0.0}°C)");
 
-            if (d.Action == FocusAction.Nudge) {
-                TryNudge(d.PredictedMoveSteps);
-                return false;
-            }
-            return d.Action == FocusAction.Autofocus;
+            return d.Action == FocusAction.Nudge || d.Action == FocusAction.Autofocus;
         }
 
-        public override async Task Execute(ISequenceContainer context, IProgress<ApplicationStatus> progress, CancellationToken token) {
+        public override async Task Execute(ISequenceContainer context, IProgress<ApplicationStatus> progress, CancellationToken token)
+        {
+            if (lastDecision.Action == FocusAction.Nudge)
+            {
+                await NudgeAsync(lastDecision.PredictedMoveSteps, token);
+                return;
+            }
+
             Logger.Info($"DynamicFocus: AUTOFOCUS — {lastDecision.Reason}");
-
-            // INTEGRATION POINT (needs a live NINA to test):
-            // NINA's RunAutofocus item is built by NINA's DI container, so the
-            // supported way to fire a real AF from a trigger is to host a
-            // RunAutofocus inside this trigger's TriggerRunner (a SequentialContainer
-            // that SequenceTrigger already exposes) and run it here:
-            //
-            //     await TriggerRunner.Run(progress, token);
-            //
-            // The TriggerRunner is populated with a RunAutofocus by the plugin's
-            // template/DataTemplate wiring (mirrors the built-in HFR trigger). Until
-            // that is wired and tested on Louie, run whatever the runner holds.
-            if (TriggerRunner != null && TriggerRunner.GetItemsSnapshot().Any()) {
+            EnsureAutofocusRunner();
+            var previousAf = imageHistoryVM.AutoFocusPoints?.LastOrDefault();
+            try
+            {
                 await TriggerRunner.Run(progress, token);
-            } else {
-                Logger.Warning("DynamicFocus: no RunAutofocus wired into TriggerRunner — decision was AUTOFOCUS but nothing ran. Wire the AF child (see Execute).");
-            }
+                token.ThrowIfCancellationRequested();
 
-            // Record the AF anchor for the next decision cycle.
-            var fi = focuserMediator.GetInfo();
-            if (fi != null && fi.Connected && !double.IsNaN(fi.Temperature)) {
-                tempAtLastAf = fi.Temperature;
+                var completedAf = imageHistoryVM.AutoFocusPoints?.LastOrDefault();
+                if (completedAf == null || ReferenceEquals(previousAf, completedAf)
+                    || (previousAf != null && completedAf.Id <= previousAf.Id))
+                {
+                    throw new SequenceEntityFailedException("Dynamic Focus autofocus did not produce a successful autofocus report");
+                }
+
+                RecordTemperatureAnchor();
+                lastAfUtc = DateTime.UtcNow;
+                lastAfFailed = false;
             }
-            lastAfUtc = DateTime.UtcNow;
-            lastAfFailed = false; // reset; the next-frame HFR check below re-flags failure
+            catch
+            {
+                lastAfUtc = DateTime.UtcNow;
+                lastAfFailed = true;
+                throw;
+            }
         }
 
-        /// <summary>Best-effort temperature-predicted focuser move (no AF sweep).</summary>
-        private void TryNudge(double steps) {
-            try {
-                var fi = focuserMediator.GetInfo();
-                if (fi == null || !fi.Connected) { return; }
-                int target = fi.Position + (int)Math.Round(steps);
-                Logger.Info($"DynamicFocus: nudging focuser {fi.Position} -> {target} ({steps:+0;-0} steps)");
-                _ = focuserMediator.MoveFocuser(target, CancellationToken.None);
-                tempAtLastAf = fi.Temperature; // predicted move consumes the drift
-            } catch (Exception ex) {
-                Logger.Warning($"DynamicFocus: nudge failed: {ex.Message}");
+        private async Task NudgeAsync(double steps, CancellationToken token)
+        {
+            if (!double.IsFinite(steps) || Math.Abs(steps) > MaxNudgeSteps)
+            {
+                throw new SequenceEntityFailedException($"Dynamic Focus refused unsafe nudge of {steps} steps");
             }
+
+            var fi = focuserMediator.GetInfo();
+            if (fi == null || !fi.Connected)
+            {
+                throw new SequenceEntityFailedException("Dynamic Focus cannot nudge because the focuser is disconnected");
+            }
+
+            long target = checked((long)fi.Position + (long)Math.Round(steps));
+            if (target < 0 || target > int.MaxValue)
+            {
+                throw new SequenceEntityFailedException($"Dynamic Focus calculated invalid focuser target {target}");
+            }
+
+            Logger.Info($"DynamicFocus: nudging focuser {fi.Position} -> {target} ({steps:+0;-0} steps)");
+            await focuserMediator.MoveFocuser((int)target, token);
+            RecordTemperatureAnchor();
         }
 
         /// <summary>
         /// Assemble the decision inputs from NINA's image history + mount. Returns
         /// false until there is at least one recent light frame with a valid HFR.
         /// </summary>
-        private bool TryBuildObservation(out FocusObservation obs) {
+        private bool TryBuildObservation(out FocusObservation obs)
+        {
             obs = default;
             var history = imageHistoryVM?.ImageHistory;
             if (history == null || history.Count == 0) { return false; }
 
-            // Most-recent light frames with a real HFR, newest first.
+            // Light frames are kept chronological so the first frames after a
+            // successful autofocus form a stable, non-rolling baseline.
             var lights = history
-                .Where(p => p != null && p.HFR > 0 && IsLight(p.Type))
-                .Reverse()
+                .Where(p => p != null && !double.IsNaN(p.HFR) && p.HFR > 0 && IsLight(p.Type))
                 .ToList();
             if (lights.Count == 0) { return false; }
 
-            var latest = lights[0];
-            var baseWindow = lights.Skip(1).Take(BaselineWindow).ToList();
-            double hfrBaseline = baseWindow.Count > 0 ? Median(baseWindow.Select(p => p.HFR)) : latest.HFR;
-            double starBaseline = baseWindow.Count > 0 ? Median(baseWindow.Select(p => (double)p.Stars)) : latest.Stars;
+            var latest = lights[lights.Count - 1];
+            var selectedFilter = filterWheelMediator.GetInfo()?.SelectedFilter;
+            if (selectedFilter != null && !string.Equals(latest.Filter, selectedFilter.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var lastAf = imageHistoryVM.AutoFocusPoints?.LastOrDefault();
+            var sameFocusRun = lastAf == null
+                ? lights
+                : lights.Where(p => p.Id > lastAf.Id).ToList();
+            var sameFilter = sameFocusRun
+                .Where(p => string.Equals(p.Filter, latest.Filter, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (sameFilter.Count == 0) { return false; }
+
+            latest = sameFilter[sameFilter.Count - 1];
+            double hfrBaseline = DynamicFocusDecision.StableBaseline(sameFilter.Select(p => p.HFR), BaselineWindow);
+            double starBaseline = DynamicFocusDecision.StableBaseline(sameFilter.Select(p => (double)p.Stars), BaselineWindow);
 
             double tempNow = latest.Temperature;
-            if (double.IsNaN(tempNow)) {
+            if (double.IsNaN(tempNow))
+            {
                 var fi = focuserMediator.GetInfo();
                 if (fi != null && fi.Connected) { tempNow = fi.Temperature; }
             }
             if (double.IsNaN(tempAtLastAf)) { tempAtLastAf = tempNow; }
 
-            double altitude = 90.0;
-            try {
+            double altitude = double.NaN;
+            try
+            {
                 var ti = telescopeMediator.GetInfo();
                 if (ti != null && ti.Connected) { altitude = ti.Altitude; }
-            } catch { /* mount info optional */ }
+            }
+            catch { /* mount info optional */ }
 
-            // Anti-thrash bookkeeping: if a recent AF didn't recover HFR, flag failure.
             double secondsSinceAf = lastAfUtc == DateTime.MinValue
                 ? double.MaxValue
                 : (DateTime.UtcNow - lastAfUtc).TotalSeconds;
-            if (lastAfUtc != DateTime.MinValue && secondsSinceAf < ThrashCooldownSeconds
-                && latest.HFR - hfrBaseline > HfrTolerance) {
-                lastAfFailed = true;
-            }
 
-            obs = new FocusObservation {
+            obs = new FocusObservation
+            {
                 Hfr = latest.HFR,
                 HfrBaseline = hfrBaseline,
                 StarCount = latest.Stars,
                 StarCountBaseline = starBaseline,
-                GuideRmsArcsec = latest.Rms > 0 ? latest.Rms : 0.0,
+                GuideRmsArcsec = latest.Rms > 0 ? latest.Rms : double.NaN,
                 TempC = tempNow,
                 TempAtLastAf = tempAtLastAf,
                 AltitudeDeg = altitude,
@@ -212,15 +284,98 @@ namespace NINA.Plugin.DynamicFocus {
             return true;
         }
 
+        private void EnsureAutofocusRunner()
+        {
+            if (!TriggerRunner.GetItemsSnapshot().Any(item => item is RunAutofocus))
+            {
+                TriggerRunner.Add(new RunAutofocus(
+                    profileService,
+                    imageHistoryVM,
+                    cameraMediator,
+                    filterWheelMediator,
+                    focuserMediator,
+                    autoFocusVMFactory));
+            }
+        }
+
+        private void RecordTemperatureAnchor()
+        {
+            var fi = focuserMediator.GetInfo();
+            if (fi != null && fi.Connected && double.IsFinite(fi.Temperature))
+            {
+                tempAtLastAf = fi.Temperature;
+            }
+        }
+
+        public IList<string> Issues
+        {
+            get => issues;
+            set
+            {
+                issues = value;
+                RaisePropertyChanged();
+            }
+        }
+
+        public bool Validate()
+        {
+            var currentIssues = new List<string>();
+            if (cameraMediator.GetInfo()?.Connected != true)
+            {
+                currentIssues.Add("Camera is not connected");
+            }
+            if (focuserMediator.GetInfo()?.Connected != true)
+            {
+                currentIssues.Add("Focuser is not connected");
+            }
+            if (!double.IsFinite(SlopeStepsPerC))
+            {
+                currentIssues.Add("SlopeStepsPerC must be finite");
+            }
+            if (!double.IsFinite(HfrTolerance) || HfrTolerance <= 0)
+            {
+                currentIssues.Add("HfrTolerance must be finite and greater than zero");
+            }
+            if (!double.IsFinite(NudgeThresholdSteps) || NudgeThresholdSteps < 0)
+            {
+                currentIssues.Add("NudgeThresholdSteps must be finite and non-negative");
+            }
+            if (!double.IsFinite(MaxNudgeSteps) || MaxNudgeSteps <= 0 || MaxNudgeSteps < NudgeThresholdSteps)
+            {
+                currentIssues.Add("MaxNudgeSteps must be finite and at least NudgeThresholdSteps");
+            }
+            if (!double.IsFinite(BadSeeingRms) || BadSeeingRms <= 0)
+            {
+                currentIssues.Add("BadSeeingRms must be finite and greater than zero");
+            }
+            if (!double.IsFinite(CloudStarFrac) || CloudStarFrac <= 0 || CloudStarFrac > 1)
+            {
+                currentIssues.Add("CloudStarFrac must be in the range (0, 1]");
+            }
+            if (!double.IsFinite(LowAltDeg) || LowAltDeg < 0 || LowAltDeg > 90)
+            {
+                currentIssues.Add("LowAltDeg must be in the range [0, 90]");
+            }
+            if (!double.IsFinite(ThrashCooldownSeconds) || ThrashCooldownSeconds < 0)
+            {
+                currentIssues.Add("ThrashCooldownSeconds must be finite and non-negative");
+            }
+            if (BaselineWindow < 1 || BaselineWindow > 1000)
+            {
+                currentIssues.Add("BaselineWindow must be between 1 and 1000");
+            }
+            Issues = currentIssues;
+            return Issues.Count == 0;
+        }
+
+        public override void AfterParentChanged()
+        {
+            base.AfterParentChanged();
+            Validate();
+        }
+
         private static bool IsLight(string type) =>
             !string.IsNullOrEmpty(type) && type.Equals("LIGHT", StringComparison.OrdinalIgnoreCase);
-
-        private static double Median(System.Collections.Generic.IEnumerable<double> values) {
-            var arr = values.Where(v => !double.IsNaN(v)).OrderBy(v => v).ToArray();
-            if (arr.Length == 0) { return double.NaN; }
-            int mid = arr.Length / 2;
-            return arr.Length % 2 == 1 ? arr[mid] : (arr[mid - 1] + arr[mid]) / 2.0;
-        }
 
         public override string ToString() => $"Trigger: DynamicFocus";
     }

@@ -26,22 +26,23 @@ showed:
 | **AUTOFOCUS** | HFR degraded beyond thermal expectation, conditions good | run a confirming AF |
 | **VETO** | HFR up from seeing / cloud / low altitude, or right after a failed AF | no AF |
 
-`DynamicFocusDecision.cs` is a faithful, line-for-line port of the unit-tested
-Python `astropipe.campaign.dynamic_focus.decide` (9 tests, incl. the 2026-07-22
-thrash scenario). Keep the two in sync when tuning.
+`DynamicFocusDecision.cs` is based on the unit-tested Python
+`astropipe.campaign.dynamic_focus.decide`, with additional fail-safe telemetry
+and nudge-limit handling. Keep the two implementations aligned when tuning.
 
-## Status — scaffold
+## Status
 
 - ✅ Decision engine — complete, ported, matches the Python tests.
 - ✅ Observation gathering — reads NINA's `IImageHistoryVM.ImageHistory`
   (HFR, star count, focuser temperature, guide RMS per sub) + mount altitude.
   **Compiles against the real NINA 3.2 API** (verified by `dotnet build`).
-- ✅ NUDGE — moves the focuser via `IFocuserMediator.MoveFocuser`.
-- ⚠️ **AUTOFOCUS invocation** — the one piece needing a live NINA. NINA's
-  `RunAutofocus` is built by NINA's DI container; the supported path is to host a
-  `RunAutofocus` in this trigger's `TriggerRunner` and `await TriggerRunner.Run(...)`
-  in `Execute` (mirrors the built-in HFR trigger's template). See the integration
-  note in `DynamicFocusTrigger.Execute`. Cannot be tested without Louie/NINA.
+- ✅ Stable per-filter baseline — anchored to the first frames after the latest
+  successful autofocus, so gradual degradation cannot move the baseline.
+- ✅ NUDGE — awaits `IFocuserMediator.MoveFocuser`, honors sequence cancellation,
+  and records temperature only after the move succeeds.
+- ✅ AUTOFOCUS — hosts NINA's `RunAutofocus` in `TriggerRunner` and verifies that
+  a successful autofocus report was appended before updating runtime state.
+- ⚠️ Live/on-sky validation is still required before unattended use.
 
 ## Build
 
@@ -50,23 +51,28 @@ dotnet build -c Release
 ```
 
 Output: `bin/Release/net8.0-windows/NINA.Plugin.DynamicFocus.dll`. NINA reference
-DLLs are resolved from `../refs/` (same set Dynamic Cooling uses).
+assemblies come from the pinned official `NINA.Plugin` 3.2.0.9001 NuGet package.
+
+Run the dependency-free decision regression suite with:
+
+```
+dotnet run --project tests/DynamicFocus.DecisionTests/DynamicFocus.DecisionTests.csproj -c Release
+```
 
 ## Install (on Louie)
 
 Copy the built DLL to
 `%LOCALAPPDATA%\NINA\Plugins\3.0.0\DynamicFocus\` and restart NINA.
 
-## Wire up + test on Louie (blocked until Louie is on)
+## Validate on Louie
 
-1. Finish the AUTOFOCUS path (host `RunAutofocus` in `TriggerRunner`) and confirm
-   a real AF fires on an AUTOFOCUS decision.
-2. Add the trigger to the sequence and **remove the built-in "Autofocus after HFR
-   increase" trigger** (keep "Autofocus after temperature change" as a backstop, or
-   let Dynamic Focus's NUDGE own thermal drift).
+1. Add the trigger alongside the built-in HFR trigger and confirm a real AF fires
+   on an AUTOFOCUS decision.
+2. Confirm a NUDGE finishes before the following exposure starts.
 3. Validate against a known bad-seeing night: confirm VETO fires instead of the
    old thrash, and that NUDGE keeps HFR in band without full sweeps.
-4. Tune `HfrTolerance` / `BadSeeingRms` / `NudgeThresholdSteps` from the live logs.
+4. Remove the built-in HFR trigger only after those checks pass.
+5. Tune `HfrTolerance` / `BadSeeingRms` / `NudgeThresholdSteps` from the live logs.
 
 ## Files
 
@@ -75,4 +81,4 @@ Copy the built DLL to
   AF integration point.
 - `DynamicFocusPlugin.cs` — `PluginBase` manifest entry.
 - `Properties/AssemblyInfo.cs` — plugin manifest metadata.
-- `DynamicFocus.csproj` — net8.0-windows, references `../refs/NINA.*.dll`.
+- `DynamicFocus.csproj` — net8.0-windows, pinned to the NINA 3.2 SDK package.

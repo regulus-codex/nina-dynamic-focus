@@ -6,8 +6,8 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyCompany("Louie Observatory")]
 [assembly: AssemblyProduct("Dynamic Focus")]
 [assembly: AssemblyCopyright("Copyright © 2026")]
-[assembly: AssemblyVersion("0.1.0.0")]
-[assembly: AssemblyFileVersion("0.1.0.0")]
+[assembly: AssemblyVersion("0.2.0.0")]
+[assembly: AssemblyFileVersion("0.2.0.0")]
 [assembly: ComVisible(false)]
 [assembly: Guid("f0c05d1a-2026-4d0c-9e11-2c0d1f0c05d1")]
 
@@ -33,4 +33,4 @@ Decision per sub (HOLD / NUDGE / AUTOFOCUS / VETO):
 - Thermal nudge — a predicted temperature drift moves the focuser without a sweep.
 - Autofocus — only when HFR degrades beyond thermal expectation in good conditions.
 
-This is a scaffold: the decision engine is a faithful port of the unit-tested Python (astropipe.campaign.dynamic_focus). The NINA sequence-trigger wiring is stubbed and must be completed and tested against a live NINA/Louie.")]
+The trigger constructs NINA's RunAutofocus sequence item directly, awaits thermal focuser moves, and keeps per-filter baselines anchored to the first frames after a successful autofocus. On-sky validation is still required before unattended use.")]

@@ -1,0 +1,23 @@
+name: Build and test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Restore pinned plugin dependencies
+        run: dotnet restore DynamicFocus.csproj --locked-mode
+      - name: Run decision-engine regression tests
+        run: dotnet run --project tests/DynamicFocus.DecisionTests/DynamicFocus.DecisionTests.csproj --configuration Release
+      - name: Build plugin against NINA 3.2
+        run: dotnet build DynamicFocus.csproj --configuration Release --no-restore

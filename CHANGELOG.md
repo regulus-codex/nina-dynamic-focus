@@ -2,6 +2,26 @@
 
 All notable changes to the Dynamic Focus plugin.
 
+## [0.2.0.0] — 2026-07-24
+
+### Fixed
+- Wire NINA's `RunAutofocus` into `TriggerRunner` and require a successful AF
+  report before recording a new focus anchor.
+- Execute thermal nudges as awaited, cancellable trigger actions so the next
+  exposure cannot race the focuser.
+- Restrict decisions to upcoming LIGHT exposures and the active filter.
+- Replace the rolling HFR baseline with a stable per-filter baseline formed from
+  the first frames after the latest successful autofocus.
+- Treat missing guide RMS and mount altitude as unknown conditions instead of
+  ideal conditions.
+- Back off only after a real failed autofocus attempt instead of inferring
+  failure from one post-AF HFR sample.
+- Validate tunables and cap blind thermal nudges with `MaxNudgeSteps`.
+
+### Build
+- Build reproducibly against the official `NINA.Plugin` 3.2.0.9001 NuGet package.
+- Add a dependency-free decision regression suite and GitHub Actions build.
+
 ## [0.1.0.0] — 2026-07-23
 
 Initial scaffold.

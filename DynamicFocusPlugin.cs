@@ -3,7 +3,8 @@ using NINA.Plugin.Interfaces;
 using System.ComponentModel.Composition;
 using System.Threading.Tasks;
 
-namespace NINA.Plugin.DynamicFocus {
+namespace NINA.Plugin.DynamicFocus
+{
 
     /// <summary>
     /// Dynamic Focus — the focus-supervisor plugin (companion to Dynamic Cooling).
@@ -17,17 +18,21 @@ namespace NINA.Plugin.DynamicFocus {
     /// 37% of L autofocuses were bad-seeing curve-fit thrash).
     /// </summary>
     [Export(typeof(IPluginManifest))]
-    public class DynamicFocusPlugin : PluginBase {
+    public class DynamicFocusPlugin : PluginBase
+    {
 
         [ImportingConstructor]
-        public DynamicFocusPlugin() {
+        public DynamicFocusPlugin()
+        {
         }
 
-        public override Task Initialize() {
+        public override Task Initialize()
+        {
             return Task.CompletedTask;
         }
 
-        public override Task Teardown() {
+        public override Task Teardown()
+        {
             return Task.CompletedTask;
         }
     }
